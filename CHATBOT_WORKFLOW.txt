@@ -1,0 +1,249 @@
+================================================================================
+                    LUỒNG HOẠT ĐỘNG CHATBOT SÁCH - ENHANCED RAG SYSTEM
+================================================================================
+
+🤖 TỔNG QUAN HỆ THỐNG:
+Enhanced RAG (Retrieval-Augmented Generation) Chatbot với khả năng tìm kiếm sách 
+thông minh, tích hợp Google Gemini API và Function Calling.
+
+================================================================================
+📋 CÁC THÀNH PHẦN CHÍNH:
+================================================================================
+
+1. VECTOR DATABASE:
+   - FAISS index: Lưu trữ embeddings của tất cả sách
+   - Books DataFrame: Thông tin chi tiết sách (giá, tác giả, thể loại...)
+   - SentenceTransformer: Model 'all-MiniLM-L6-v2' để tạo embeddings
+
+2. GEMINI API INTEGRATION:
+   - Model: gemini-2.5-flash
+   - Function Calling: check_inventory, get_book_details
+   - Fallback mechanisms khi API lỗi
+
+3. NLP PROCESSING:
+   - Tự động trích xuất tên sách từ câu hỏi
+   - Loại bỏ stop words tiếng Việt
+   - Fuzzy matching với database
+
+================================================================================
+🔄 LUỒNG HOẠT ĐỘNG CHI TIẾT:
+================================================================================
+
+BƯỚC 1: KHỞI TẠO CHATBOT
+├─ Load vector database (FAISS index + books DataFrame)
+├─ Kích hoạt Gemini API với Function Calling
+├─ Load SentenceTransformer model
+└─ Khởi tạo conversation history
+
+BƯỚC 2: NHẬN VÀ PHÂN TÍCH QUERY
+├─ Nhận tin nhắn từ user
+├─ Phân loại intent:
+│  ├─ "suggestion": Gợi ý nhiều sách (top, gợi ý, tương tự...)
+│  └─ "specific": Hỏi về sách cụ thể (giá, tồn kho, thông tin...)
+└─ Log query để debug
+
+BƯỚC 3: TRÍCH XUẤT TÊN SÁCH (CHO SPECIFIC INTENT)
+├─ Sử dụng hàm _extract_book_name_from_query()
+├─ Loại bỏ stop words tiếng Việt tổng quát:
+│  ├─ 'sách', 'cuốn', 'giá', 'còn', 'tồn kho'...
+│  ├─ 'bao nhiêu', 'là gì', 'thông tin'...
+│  └─ Cả tiếng Việt có dấu và không dấu
+├─ Tách từ và giữ lại từ khóa quan trọng
+└─ Fuzzy matching với database để xác nhận
+
+BƯỚC 4: TÌM KIẾM SÁCH
+A. SPECIFIC INTENT (1 sách):
+   ├─ Nếu trích xuất được tên sách:
+   │  ├─ Scoring system cho từng sách trong database:
+   │  │  ├─ Exact match (có dấu): +2.0 điểm
+   │  │  ├─ No-accent match: +1.5 điểm  
+   │  │  ├─ Partial match: +0.5 điểm
+   │  │  └─ Bonus đầu tiêu đề: +1.0 điểm
+   │  ├─ Tính match percentage = score / (keywords * 2.0)
+   │  ├─ Threshold: >30% keywords match
+   │  └─ Chọn sách có score cao nhất
+   └─ Fallback: Vector search nếu không tìm thấy match tốt
+
+B. SUGGESTION INTENT (5 sách):
+   ├─ Vector search với k=5
+   ├─ Xử lý đặc biệt cho "tương tự", "giống":
+   │  ├─ Trích xuất tên sách reference
+   │  ├─ Tìm sách cùng thể loại/tác giả
+   │  └─ Loại trừ sách gốc
+   └─ Sắp xếp theo similarity score
+
+BƯỚC 5: CHUẨN BỊ CONTEXT CHO LLM
+├─ Format thông tin sách tìm được:
+│  ├─ Tên, tác giả, thể loại
+│  ├─ Giá VND (chuyển đổi từ USD x24,000)
+│  ├─ Đánh giá, số reviews, số trang
+│  └─ Độ liên quan (similarity score)
+├─ Thêm conversation history (3 trao đổi gần nhất)
+└─ Tạo prompt với hướng dẫn trả lời ngắn gọn
+
+BƯỚC 6: GENERATE RESPONSE
+A. GEMINI API (Ưu tiên):
+   ├─ Function Calling Detection:
+   │  ├─ check_inventory: câu hỏi về tồn kho, số lượng
+   │  └─ get_book_details: câu hỏi về thông tin chi tiết
+   ├─ Gọi Gemini với full prompt
+   ├─ Xử lý function calls nếu có:
+   │  ├─ Trích xuất arguments
+   │  ├─ Gọi function tương ứng
+   │  ├─ Format kết quả thành response ngắn gọn
+   │  └─ Update relevant_books từ function result
+   └─ Fallback nếu lỗi API
+
+B. FALLBACK FUNCTION CALLING:
+   ├─ Manual detection keywords:
+   │  ├─ Inventory: 'tồn kho', 'còn hàng', 'số lượng'...
+   │  └─ Details: 'thông tin chi tiết', 'chi tiết'...
+   ├─ Trích xuất tên sách từ query
+   ├─ Gọi function thủ công
+   └─ Format response đơn giản
+
+C. TEMPLATE RESPONSE (Cuối cùng):
+   ├─ Sử dụng khi không có Gemini API
+   ├─ Format đơn giản: "Gợi ý sách: Tên (Giá VND)"
+   └─ Tối đa 3 cuốn sách
+
+BƯỚC 7: POST-PROCESSING
+├─ Lưu vào conversation history (user_query, response)
+├─ Giới hạn history: 10 trao đổi gần nhất
+├─ Format response theo yêu cầu:
+│  ├─ Plain text cho chat thường
+│  └─ Structured dict nếu return_books=True
+└─ Return kết quả
+
+================================================================================
+🎯 THUẬT TOÁN TRÍCH XUẤT TÊN SÁCH:
+================================================================================
+
+1. STOP WORDS FILTERING:
+   - Loại bỏ ~60 stop words tiếng Việt phổ biến
+   - Hỗ trợ cả có dấu và không dấu
+   - Bỏ qua số thuần túy và từ quá ngắn (<2 ký tự)
+
+2. KEYWORD EXTRACTION:
+   - Tách từ khóa meaningful từ query
+   - Ghép lại thành book_name_candidate
+   - Validation với database
+
+3. FUZZY MATCHING:
+   - Exact substring match trước
+   - Nếu không có: partial word matching
+   - Scoring system cho multiple keywords
+   - Threshold 50% keywords phải match
+
+================================================================================
+🔧 FUNCTION CALLING SYSTEM:
+================================================================================
+
+1. CHECK_INVENTORY:
+   Trigger: 'tồn kho', 'còn hàng', 'số lượng', 'còn không'...
+   
+   Process:
+   ├─ Tìm sách trong database (exact + partial match)
+   ├─ Trả về: title, quantity, price_vnd, rating, status
+   └─ Format: "Sách X hiện có Y cuốn, giá Z VND"
+
+2. GET_BOOK_DETAILS:
+   Trigger: 'thông tin chi tiết', 'chi tiết', 'details'...
+   
+   Process:
+   ├─ Tìm sách chính xác nhất
+   ├─ Calculate discount percentage
+   ├─ Trả về: full book info với giá gốc/hiện tại
+   └─ Format: "Sách X của Y, Z trang, giá W VND, đánh giá V/5.0"
+
+================================================================================
+🚨 XỬ LÝ LỖI VÀ FALLBACK:
+================================================================================
+
+1. GEMINI API ERRORS:
+   ├─ Connection timeout
+   ├─ Invalid function calling format  
+   ├─ API rate limit
+   └─ Fallback: Manual function calling → Template response
+
+2. DATABASE ERRORS:
+   ├─ Empty search results
+   ├─ Vector index corruption
+   ├─ DataFrame loading errors
+   └─ Fallback: "Không tìm thấy sách phù hợp"
+
+3. EXTRACTION ERRORS:
+   ├─ No meaningful keywords found
+   ├─ All stop words query
+   ├─ Special characters only
+   └─ Fallback: Vector search với original query
+
+================================================================================
+📊 PERFORMANCE METRICS:
+================================================================================
+
+- Query Processing Time: ~1-3 seconds
+- Vector Search: ~100-500ms 
+- Gemini API Call: ~1-2 seconds
+- Function Calling: ~10-50ms
+- Total Response Time: ~2-5 seconds
+
+Database Stats:
+- Books: ~1,767 cuốn sách
+- Vector Dimensions: 384 (all-MiniLM-L6-v2)
+- Index Size: ~2-5MB FAISS
+- Memory Usage: ~50-100MB
+
+================================================================================
+💡 TÍNH NĂNG ĐẶC BIỆT:
+================================================================================
+
+1. ACCENT-INSENSITIVE SEARCH:
+   - Tự động chuyển đổi có dấu ↔ không dấu
+   - Hỗ trợ user gõ không dấu
+   - Unicode normalization
+
+2. CONVERSATION CONTEXT:
+   - Nhớ 3 trao đổi gần nhất
+   - Context-aware responses
+   - Follow-up questions support
+
+3. SMART BOOK MATCHING:
+   - Multi-level scoring system
+   - Partial word matching
+   - Author/category fallback
+
+4. BILINGUAL SUPPORT:
+   - Tiếng Việt primary
+   - English book titles support
+   - Mixed language queries
+
+================================================================================
+🔍 DEBUG & MONITORING:
+================================================================================
+
+Console Logs:
+- 🔍 Auto-extracted book name: 'X'
+- 🎯 Found best match: 'Y' (score: Z, match: W%)
+- 🔧 Gemini gọi function: function_name
+- ⚠️ No good match found, using vector search
+- ℹ️ Sử dụng template response do không có Gemini API
+
+Error Handling:
+- ❌ Lỗi Gemini API: [error details]
+- 🔄 Fallback to manual function calling
+- ⚠️ Sync error: [details]
+
+================================================================================
+📝 LƯU Ý QUAN TRỌNG:
+================================================================================
+
+1. Gemini API Key cần được set trong .env file
+2. Vector database phải được build trước khi chạy
+3. Function calling có thể bị lỗi, luôn có fallback
+4. Template response được dùng khi không có AI
+5. Conversation history được lưu trong memory (không persist)
+6. Giá sách tự động chuyển đổi USD → VND (x24,000)
+7. Response luôn ưu tiên ngắn gọn, không dài dòng
+
+================================================================================
