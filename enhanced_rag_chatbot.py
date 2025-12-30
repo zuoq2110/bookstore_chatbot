@@ -558,7 +558,7 @@ Trả lời:
             
             # Tạo model đơn giản không có function calling để tránh lỗi
             import google.generativeai as genai
-            simple_model = genai.GenerativeModel("gemini-2.0-flash-exp")
+            simple_model = genai.GenerativeModel("gemini-2.5-flash-exp")
             response = simple_model.generate_content(prompt)
             return response.text.strip()
             
